@@ -214,6 +214,150 @@ function mosaic(t, days, sizes) {
 `;
 }
 
+// ---------------- self-playing Mozaik Blok ----------------
+// A small bot plays an 8x8 block puzzle. The game is simulated here and baked
+// into CSS keyframes, so the SVG plays it on its own. The seed is the date,
+// so there is a new game every day.
+const SHAPES = [
+  [[0, 0]], [[0, 0], [1, 0]], [[0, 0], [0, 1]], [[0, 0], [1, 0], [2, 0]], [[0, 0], [0, 1], [0, 2]],
+  [[0, 0], [1, 0], [0, 1], [1, 1]], [[0, 0], [0, 1], [1, 1]], [[1, 0], [0, 1], [1, 1]],
+  [[0, 0], [1, 0], [2, 0], [1, 1]], [[0, 0], [0, 1], [0, 2], [1, 2]], [[0, 0], [1, 0], [2, 0], [3, 0]],
+  [[0, 0], [0, 1], [0, 2], [0, 3]], [[0, 0], [1, 0], [2, 0], [0, 1], [1, 1], [2, 1]],
+];
+
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+}
+
+function simulate(seed, maxSteps = 44) {
+  const N = 8, rand = rng(seed);
+  let board = Array.from({ length: N }, () => Array(N).fill(-1));
+  const frames = []; // { board (color idx or -1, or -2 for "clearing"), score, lines, next }
+  let score = 0, lines = 0, combo = 0;
+  const pieces = Array.from({ length: maxSteps + 2 }, () => ({ shape: SHAPES[Math.floor(rand() * SHAPES.length)], color: Math.floor(rand() * 5) }));
+  const fits = (b, sh, x, y) => sh.every(([dx, dy]) => x + dx < N && y + dy < N && b[y + dy][x + dx] === -1);
+  const full = (b) => {
+    const rows = [], cols = [];
+    for (let i = 0; i < N; i++) {
+      if (b[i].every((c) => c >= 0)) rows.push(i);
+      if (b.every((r) => r[i] >= 0)) cols.push(i);
+    }
+    return { rows, cols };
+  };
+  const snap = (b, next) => frames.push({ board: b.map((r) => r.slice()), score, lines, next });
+
+  snap(board, 0);
+  for (let p = 0; frames.length < maxSteps; p++) {
+    const { shape, color } = pieces[p];
+    let best = null;
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      if (!fits(board, shape, x, y)) continue;
+      const b = board.map((r) => r.slice());
+      shape.forEach(([dx, dy]) => (b[y + dy][x + dx] = color));
+      const { rows, cols } = full(b);
+      let touch = 0;
+      shape.forEach(([dx, dy]) => {
+        for (const [ax, ay] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx = x + dx + ax, ny = y + dy + ay;
+          if (nx < 0 || ny < 0 || nx >= N || ny >= N || board[ny][nx] >= 0) touch++;
+        }
+      });
+      const value = (rows.length + cols.length) * 100 + touch * 3 + rand();
+      if (!best || value > best.value) best = { value, b, rows, cols };
+    }
+    if (!best) break; // no room: game over, the loop restarts
+    board = best.b;
+    score += shape.length;
+    snap(board, p + 1);
+    const cleared = best.rows.length + best.cols.length;
+    if (cleared) {
+      combo++;
+      lines += cleared;
+      score += cleared * 10 * combo;
+      const flash = board.map((r) => r.slice());
+      best.rows.forEach((y) => flash[y].fill(-2));
+      best.cols.forEach((x) => flash.forEach((r) => (r[x] = -2)));
+      snap(flash, p + 1);
+      board = flash.map((r) => r.map((c) => (c === -2 ? -1 : c)));
+      snap(board, p + 1);
+    } else combo = 0;
+  }
+  // Tiles sink away so the loop starts again on an empty board.
+  snap(board.map((r) => r.map((c) => (c >= 0 ? -3 : c))), 0);
+  snap(board.map((r) => r.map(() => -1)), 0);
+  return { frames, pieces };
+}
+
+function game(t, seed) {
+  const W = 840, H = 230;
+  const { frames, pieces } = simulate(seed);
+  const T = frames.length, STEP = 0.55, DUR = (T * STEP).toFixed(2);
+  const colors = [t.navy, t.levels[3], t.gold, "#a0522d", t.levels[2]];
+  const empty = t.grout;
+  const fillOf = (c) => (c >= 0 ? colors[c] : c === -2 ? t.goldHi : c === -3 ? t.levels[1] : empty);
+  const pct = (i) => ((i / T) * 100).toFixed(2);
+  const C = 20, G = 3, bx = 58, by = (H - (8 * (C + G) - G)) / 2;
+  const mid = frames[Math.floor(T * 0.6)].board;
+
+  let css = "", cells = "";
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+    let kf = "", last = null;
+    frames.forEach((f, i) => {
+      const v = fillOf(f.board[y][x]);
+      if (v !== last) { kf += `${pct(i)}%{fill:${v}}`; last = v; }
+    });
+    kf += `100%{fill:${fillOf(frames[T - 1].board[y][x])}}`;
+    const id = `c${y}${x}`;
+    css += `@keyframes ${id}{${kf}}.${id}{animation:${id} ${DUR}s step-end infinite}`;
+    cells += `<rect class="${id}" x="${bx + x * (C + G)}" y="${by + y * (C + G)}" width="${C}" height="${C}" rx="3.5" fill="${fillOf(mid[y][x])}"/>`;
+  }
+
+  // Score, lines and the next piece: one element per value, shown only while it is current.
+  const spans = (key) => {
+    const out = [];
+    frames.forEach((f, i) => {
+      if (!out.length || out[out.length - 1].v !== f[key]) out.push({ v: f[key], from: i, to: i + 1 });
+      else out[out.length - 1].to = i + 1;
+    });
+    return out;
+  };
+  let k = 0;
+  const show = (from, to) => {
+    const id = `v${k++}`;
+    const a = pct(from), b = pct(to);
+    css += `@keyframes ${id}{0%{opacity:0}${a}%{opacity:1}${b}%{opacity:0}100%{opacity:0}}.${id}{opacity:0;animation:${id} ${DUR}s step-end infinite}`;
+    return id;
+  };
+  const tx = 300;
+  let hud = "";
+  for (const s of spans("score")) hud += `<text class="${show(s.from, s.to)}" x="${tx}" y="128" ${FONT} font-size="34" font-weight="700" fill="${t.ink}">${s.v}</text>`;
+  for (const s of spans("lines")) hud += `<text class="${show(s.from, s.to)}" x="${tx + 150}" y="128" ${FONT} font-size="34" font-weight="300" fill="${t.ink}">${s.v}</text>`;
+  const px = 640, py = 92, PC = 16;
+  for (const s of spans("next")) {
+    const pc = pieces[s.v];
+    if (!pc || s.v === 0 && s.from > 0) continue;
+    const g = pc.shape.map(([dx, dy]) => `<rect x="${px + dx * (PC + 3)}" y="${py + dy * (PC + 3)}" width="${PC}" height="${PC}" rx="3" fill="${colors[pc.color]}"/>`).join("");
+    hud += `<g class="${show(s.from, s.to)}">${g}</g>`;
+  }
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="A bot playing Mozaik Blok, an 8x8 block puzzle, on its own. A new game every day.">
+  <style>${css}
+    @media (prefers-reduced-motion: reduce){rect,g,text{animation:none!important}}
+  </style>
+  ${frame(t, W, H)}
+  <g>${cells}</g>
+  <text x="${tx}" y="64" ${FONT} font-size="18" font-weight="700" fill="${t.ink}">Mozaik Blok plays itself</text>
+  <text x="${tx}" y="84" ${FONT} font-size="12" fill="${t.ink2}">A small bot plays my block puzzle. Today's game:</text>
+  <text x="${tx}" y="150" ${FONT} font-size="11" letter-spacing="1.5" fill="${t.ink2}">SCORE</text>
+  <text x="${tx + 150}" y="150" ${FONT} font-size="11" letter-spacing="1.5" fill="${t.ink2}">LINES</text>
+  <text x="${px}" y="78" ${FONT} font-size="11" letter-spacing="1.5" fill="${t.ink2}">NEXT</text>
+  <text x="${tx}" y="190" ${FONT} font-size="12" fill="${t.ink2}">Fill a row or a column and it clears. Rebuilt every night with a new seed.</text>
+  ${hud}
+</svg>
+`;
+}
+
 // ---------------- README table ----------------
 function recentTable(recent) {
   const rows = recent.map((r) => `| [${r.name}](${r.html_url}) | ${r.language ?? "-"} | ${r.pushed_at.slice(0, 10)} |`);
@@ -223,9 +367,12 @@ function recentTable(recent) {
 async function main() {
   const [days, { recent, sizes }] = await Promise.all([fetchContributions(), fetchRepos()]);
   await mkdir(path.join(ROOT, "assets"), { recursive: true });
+  const today = new Date().toISOString().slice(0, 10);
+  const seed = [...today].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
   for (const mode of ["day", "night"]) {
     await writeFile(path.join(ROOT, `assets/hero-${mode}.svg`), hero(THEMES[mode], mode));
     await writeFile(path.join(ROOT, `assets/mosaic-${mode}.svg`), mosaic(THEMES[mode], days, sizes));
+    await writeFile(path.join(ROOT, `assets/game-${mode}.svg`), game(THEMES[mode], seed));
   }
   const readmePath = path.join(ROOT, "README.md");
   const readme = await readFile(readmePath, "utf8");
