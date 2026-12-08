@@ -12,6 +12,15 @@
   </picture>
 </p>
 
+<p align="center">
+  <a href="https://github.com/muhammedcylan/mozaik-blok">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/game-night.svg">
+      <img src="assets/game-day.svg" alt="A bot playing Mozaik Blok, my 8x8 block puzzle, on its own. A new game every day." />
+    </picture>
+  </a>
+</p>
+
 ## Featured Projects
 
 | Project | What it is |
